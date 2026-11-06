@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'login_screen.dart';
 import 'profile_creation_screen.dart';
@@ -26,8 +25,10 @@ class TutorVerificationScreen extends StatefulWidget {
 
 class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
   String? _idFileName;
+  String? _idBackFileName;
   String? _degreeFileName;
   File? _idFile;
+  File? _idBackFile;
   File? _degreeFile;
   bool _showErrors = false;
   bool _isLoading = false;
@@ -67,152 +68,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
   }
 
   // ============================================================
-  // ✅ Source picker: Files or Camera
-  // ============================================================
-  Future<void> _showSourcePicker(String type) async {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetContext) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Handle bar
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-
-                Text(
-                  'Upload Document',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF0D1B3E),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Choose how you want to provide the document',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(height: 20),
-
-                // Files option
-                _buildSourceTile(
-                  icon: Icons.folder_outlined,
-                  title: 'Choose from Files',
-                  subtitle: 'Pick a PDF or image from your device',
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _pickFile(type);
-                  },
-                ),
-
-                // Camera option
-                _buildSourceTile(
-                  icon: Icons.camera_alt_outlined,
-                  title: 'Take Photo',
-                  subtitle: 'Capture the document with your camera',
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _pickFromCamera(type);
-                  },
-                ),
-
-                const SizedBox(height: 8),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildSourceTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF3F4F6),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: Colors.black87, size: 22),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF0D1B3E),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(fontSize: 11, color: Colors.grey),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right, color: Colors.grey, size: 20),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ============================================================
-  // PICK FROM FILES (existing)
-  // ============================================================
-  Future<void> _pickFile(String type) async {
-    FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['pdf', 'jpg', 'png', 'jpeg'],
-    );
-
-    if (result != null) {
-      setState(() {
-        if (type == "ID") {
-          _idFileName = result.files.single.name;
-          _idFile = File(result.files.single.path!);
-        } else {
-          _degreeFileName = result.files.single.name;
-          _degreeFile = File(result.files.single.path!);
-        }
-      });
-    }
-  }
-
-  // ============================================================
-  // ✅ PICK FROM CAMERA (new)
+  // ✅ CAMERA ONLY — pick fields go straight to camera
   // ============================================================
   Future<void> _pickFromCamera(String type) async {
     try {
@@ -223,7 +79,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
         maxHeight: 2000,
       );
 
-      if (photo == null) return; // user cancelled
+      if (photo == null) return;
 
       final file = File(photo.path);
       final fileName = photo.name;
@@ -232,6 +88,9 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
         if (type == "ID") {
           _idFileName = fileName;
           _idFile = file;
+        } else if (type == "ID_BACK") {
+          _idBackFileName = fileName;
+          _idBackFile = file;
         } else {
           _degreeFileName = fileName;
           _degreeFile = file;
@@ -285,9 +144,9 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
   }
 
   Future<void> _submitDocuments() async {
-    if (_idFile == null || _degreeFile == null) {
+    if (_idFile == null || _idBackFile == null || _degreeFile == null) {
       setState(() => _showErrors = true);
-      _showErrorPopup("Please upload both ID Card and Degree Certificate.");
+      _showErrorPopup("Please capture CNIC Front, CNIC Back, and Last Degree.");
       return;
     }
 
@@ -297,6 +156,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
       await AuthService.uploadDocuments(
         widget.userId,
         _idFile!,
+        _idBackFile!,
         _degreeFile!,
       );
 
@@ -401,6 +261,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
         children: [
           Column(
             children: [
+              // ---------- HEADER (unchanged: 120px) ----------
               Container(
                 width: double.infinity,
                 height: 120,
@@ -455,6 +316,8 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
                   ),
                 ),
               ),
+
+              // ---------- SCROLLABLE CONTENT (fields only) ----------
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.symmetric(horizontal: 24.0),
@@ -475,7 +338,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
                       const SizedBox(height: 12),
                       Text(
                         widget.isResubmission
-                            ? "Your previous submission was rejected. Please review the reason below and upload corrected documents."
+                            ? "Your previous submission was rejected. Please review the reason below and capture corrected documents."
                             : "To maintain a safe and trusted learning environment, all tutors are required to complete identity verification before starting.",
                         style: const TextStyle(color: Colors.grey),
                       ),
@@ -530,49 +393,65 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
 
                       const SizedBox(height: 40),
                       _buildUploadField(
-                        label: _idFileName ?? "+ Identity Card (ID)",
-                        onTap: () => _showSourcePicker("ID"),
+                        label: _idFileName ?? "+ Identity Card (CNIC-Front)",
+                        onTap: () => _pickFromCamera("ID"),
                         isUploaded: _idFileName != null,
                       ),
                       const SizedBox(height: 20),
                       _buildUploadField(
-                        label: _degreeFileName ?? "+ Degree / Certificate",
-                        onTap: () => _showSourcePicker("Degree"),
+                        label: _idBackFileName ?? "+ Identity Card (CNIC-Back)",
+                        onTap: () => _pickFromCamera("ID_BACK"),
+                        isUploaded: _idBackFileName != null,
+                      ),
+                      const SizedBox(height: 20),
+                      _buildUploadField(
+                        label: _degreeFileName ?? "+ Last Degree / Certificate",
+                        onTap: () => _pickFromCamera("Degree"),
                         isUploaded: _degreeFileName != null,
                       ),
-                      const SizedBox(height: 100),
+                      const SizedBox(height: 20),
+                    ],
+                  ),
+                ),
+              ),
+
+              // ---------- FIXED BOTTOM (terms + button always visible) ----------
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                color: const Color(0xFFF8F9FB),
+                child: SafeArea(
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20.0),
-                          child: RichText(
-                            textAlign: TextAlign.center,
-                            text: TextSpan(
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.grey,
-                                fontFamily: 'sans-serif',
-                              ),
-                              children: [
-                                const TextSpan(
-                                    text:
-                                    "By clicking Submit, you agree to our "),
-                                TextSpan(
-                                  text: "identity verification process",
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.grey[800],
-                                  ),
-                                ),
-                                const TextSpan(
-                                  text:
-                                  " and confirm that all provided information is correct and complete.",
-                                ),
-                              ],
+                        child: RichText(
+                          textAlign: TextAlign.center,
+                          text: TextSpan(
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey,
+                              fontFamily: 'sans-serif',
                             ),
+                            children: [
+                              const TextSpan(
+                                  text: "By clicking Submit, you agree to our "),
+                              TextSpan(
+                                text: "identity verification process",
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.grey[800],
+                                ),
+                              ),
+                              const TextSpan(
+                                text:
+                                " and confirm that all provided information is correct and complete.",
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 12),
                       GestureDetector(
                         onTap: _isLoading ? null : _submitDocuments,
                         child: Container(
@@ -605,7 +484,6 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 40),
                     ],
                   ),
                 ),
@@ -666,7 +544,7 @@ class _TutorVerificationScreenState extends State<TutorVerificationScreen> {
               ),
             ),
             Icon(
-              isUploaded ? Icons.check_circle : Icons.note_add_outlined,
+              isUploaded ? Icons.check_circle : Icons.camera_alt_outlined,
               color: isUploaded
                   ? Colors.green
                   : (_showErrors ? Colors.red : Colors.black),

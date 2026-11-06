@@ -89,6 +89,13 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
   // Tutor Info
   int _tutorId = 0;
 
+
+  DateTime? _expiresAt;
+  DateTime? _studentRespondedAt;
+  DateTime? _tutorRespondedAt;
+  Timer? _countdownTimer;
+  Duration _remainingTime = Duration.zero;
+
   @override
   void initState() {
     super.initState();
@@ -98,6 +105,7 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
 
   @override
   void dispose() {
+    _countdownTimer?.cancel();
     super.dispose();
   }
 
@@ -142,7 +150,13 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
           _courseTeachingMode = response['teachingMode']?.toString() ?? 'ONLINE';
           _isFetching = false;
           _isRefreshing = false;
+
+
+          _expiresAt = _parseDateTime(response['expiresAt']);
+          _studentRespondedAt = _parseDateTime(response['studentRespondedAt']);
+          _tutorRespondedAt = _parseDateTime(response['tutorRespondedAt']);
         });
+        _startCountdown();
       } else {
         setState(() {
           _isFetching = false;
@@ -164,6 +178,61 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
     setState(() => _isRefreshing = true);
     await _fetchBidData();
     widget.onRefresh?.call();
+  }
+
+  DateTime? _parseDateTime(dynamic value) {
+    if (value == null) return null;
+    return DateTime.tryParse(value.toString());
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+
+    if (_expiresAt == null) {
+      setState(() => _remainingTime = Duration.zero);
+      return;
+    }
+
+    void tick() {
+      if (!mounted) return;
+      final remaining = _expiresAt!.difference(DateTime.now());
+      setState(() {
+        _remainingTime = remaining.isNegative ? Duration.zero : remaining;
+      });
+    }
+
+    tick();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
+  }
+
+  // ✅ NEW — decide label based on status + who responded last
+  String _getCountdownLabel() {
+    if (_expiresAt == null) return '';
+    if (_remainingTime == Duration.zero) return 'This bid has expired';
+
+    final h = _remainingTime.inHours;
+    final m = _remainingTime.inMinutes % 60;
+    final s = _remainingTime.inSeconds % 60;
+    final timeStr = '${h}h ${m}m ${s}s';
+
+    final status = _status?.toUpperCase() ?? '';
+
+    if (status == 'PENDING') {
+      return 'Expires in $timeStr — tutor must respond';
+    }
+    if (status == 'NEGOTIATING') {
+      final studentLast = _studentRespondedAt != null &&
+          (_tutorRespondedAt == null ||
+              _studentRespondedAt!.isAfter(_tutorRespondedAt!));
+      return 'Expires in $timeStr — ${studentLast ? "tutor" : "student"} must respond';
+    }
+    return '';
+  }
+
+  bool _shouldShowCountdown() {
+    if (_expiresAt == null) return false;
+    final status = _status?.toUpperCase() ?? '';
+    return status == 'PENDING' || status == 'NEGOTIATING';
   }
 
   int _convertToInt(dynamic value) {
@@ -902,6 +971,51 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
                           ),
                         ),
                         const SizedBox(height: 30),
+
+                        // ✅ NEW — countdown banner
+                        if (_shouldShowCountdown()) ...[
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _remainingTime.inHours < 6
+                                  ? Colors.red.shade50
+                                  : Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: _remainingTime.inHours < 6
+                                    ? Colors.red.shade300
+                                    : Colors.amber.shade300,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.timer_outlined,
+                                  size: 22,
+                                  color: _remainingTime.inHours < 6
+                                      ? Colors.red.shade700
+                                      : Colors.amber.shade800,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _getCountdownLabel(),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: _remainingTime.inHours < 6
+                                          ? Colors.red.shade700
+                                          : Colors.amber.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                        ],
+
                         if (!widget.isRequest) ...[
                           _PriceRow(
                             label: "Your Offer:",

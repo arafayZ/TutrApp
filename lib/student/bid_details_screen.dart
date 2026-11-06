@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/connection_refresh_service.dart';
 import 'course_details_screen.dart';
@@ -23,7 +24,7 @@ class CourseColors {
   }
 }
 
-// Helper function to format text (remove underscores and capitalize)
+// Helper function to format text
 String formatText(String text) {
   if (text.isEmpty) return '';
   String formatted = text.replaceAll('_', ' ');
@@ -81,10 +82,24 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
   Map<String, dynamic> _bidData = {};
   int _connectionId = 0;
 
+  //  NEW — countdown timer fields
+  DateTime? _expiresAt;
+  DateTime? _studentRespondedAt;
+  DateTime? _tutorRespondedAt;
+  Timer? _countdownTimer;
+  Duration _remainingTime = Duration.zero;
+
   @override
   void initState() {
     super.initState();
     _loadBidDetails();
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    _offerController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadBidDetails() async {
@@ -99,12 +114,19 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
       );
 
       if (response.isNotEmpty) {
+        final data = response.first;
         setState(() {
-          _bidData = response.first;
-          _connectionId = _bidData['connectionId'] ?? 0;
+          _bidData = data;
+          _connectionId = data['connectionId'] ?? 0;
           _isLoading = false;
           _isRefreshing = false;
+
+
+          _expiresAt = _parseDateTime(data['expiresAt']);
+          _studentRespondedAt = _parseDateTime(data['studentRespondedAt']);
+          _tutorRespondedAt = _parseDateTime(data['tutorRespondedAt']);
         });
+        _startCountdown();
       } else {
         setState(() => _isLoading = false);
         _showErrorDialog('No bid found for this course');
@@ -123,6 +145,61 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
 
     setState(() => _isRefreshing = true);
     await _loadBidDetails();
+  }
+
+
+  DateTime? _parseDateTime(dynamic value) {
+    if (value == null) return null;
+    return DateTime.tryParse(value.toString());
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+
+    if (_expiresAt == null) {
+      setState(() => _remainingTime = Duration.zero);
+      return;
+    }
+
+    void tick() {
+      if (!mounted) return;
+      final remaining = _expiresAt!.difference(DateTime.now());
+      setState(() {
+        _remainingTime = remaining.isNegative ? Duration.zero : remaining;
+      });
+    }
+
+    tick();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
+  }
+
+  String _getCountdownLabel() {
+    if (_expiresAt == null) return '';
+    if (_remainingTime == Duration.zero) return 'This bid has expired';
+
+    final h = _remainingTime.inHours;
+    final m = _remainingTime.inMinutes % 60;
+    final s = _remainingTime.inSeconds % 60;
+    final timeStr = '${h}h ${m}m ${s}s';
+
+    final status = (_bidData['status'] ?? '').toString().toUpperCase();
+
+    if (status == 'PENDING') {
+      return 'Expires in $timeStr — tutor must respond';
+    }
+    if (status == 'NEGOTIATING') {
+      final studentLast = _studentRespondedAt != null &&
+          (_tutorRespondedAt == null ||
+              _studentRespondedAt!.isAfter(_tutorRespondedAt!));
+      return 'Expires in $timeStr — ${studentLast ? "tutor" : "student"} must respond';
+    }
+    return '';
+  }
+
+  bool _shouldShowCountdown() {
+    if (_expiresAt == null) return false;
+    final status = (_bidData['status'] ?? '').toString().toUpperCase();
+    return status == 'PENDING' || status == 'NEGOTIATING';
   }
 
   String _formatCategory(String category) {
@@ -818,6 +895,49 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
                 child: Column(
                   children: [
+                    if (_shouldShowCountdown()) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: _remainingTime.inHours < 6
+                              ? Colors.red.shade50
+                              : Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _remainingTime.inHours < 6
+                                ? Colors.red.shade300
+                                : Colors.amber.shade300,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.timer_outlined,
+                              size: 22,
+                              color: _remainingTime.inHours < 6
+                                  ? Colors.red.shade700
+                                  : Colors.amber.shade800,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _getCountdownLabel(),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: _remainingTime.inHours < 6
+                                      ? Colors.red.shade700
+                                      : Colors.amber.shade800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
                     // Course Card
                     GestureDetector(
                       onTap: _navigateToCourseDetail,
@@ -985,7 +1105,7 @@ class _BidDetailsScreenState extends State<BidDetailsScreen> {
 
                     const SizedBox(height: 20),
 
-                    // Pricing Card (Styled like other boxes)
+                    // Pricing Card
                     if (!isPending) ...[
                       Container(
                         padding: const EdgeInsets.all(20),

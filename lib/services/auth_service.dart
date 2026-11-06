@@ -782,7 +782,7 @@ class AuthService {
     }
   }
 
-  static Future<Map<String, dynamic>> uploadDocuments(int userId, File cnicFile, File certificateFile) async {
+  static Future<Map<String, dynamic>> uploadDocuments(int userId, File cnicFile, File cnicBackFile,  File certificateFile) async {
     if (useRealApi) {
       try {
         var request = http.MultipartRequest(
@@ -791,9 +791,13 @@ class AuthService {
         );
         request.fields['userId'] = userId.toString();
         request.files.add(await http.MultipartFile.fromPath('cnicImage', cnicFile.path));
+        request.files.add(await http.MultipartFile.fromPath(
+          'cnicBackImage',
+          cnicBackFile.path,
+        ));
         request.files.add(await http.MultipartFile.fromPath('certificateImage', certificateFile.path));
 
-        // 🔒 AUTHENTICATED
+        //  AUTHENTICATED
         final response = await ApiClient.sendMultipart(request);
 
         if (response.statusCode == 200) {
