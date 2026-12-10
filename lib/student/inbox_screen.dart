@@ -32,12 +32,19 @@ class _StudentInboxScreenState extends State<StudentInboxScreen> {
     super.initState();
     _loadUserId();
 
-
     _inboxRefreshSub = InboxRefreshService().onRefreshInbox.listen((_) {
       if (mounted && _userId > 0) {
+        // ✅Clear tray notifications every time Inbox is opened
+        // (works with IndexedStack where initState only runs once)
+        NotificationService.instance.clearChatNotifications();
+        // Second clear after 500ms in case FCM draws asynchronously
+        Future.delayed(const Duration(milliseconds: 500), () {
+          if (mounted) NotificationService.instance.clearChatNotifications();
+        });
         _loadChatRooms();
       }
     });
+
     NotificationService.instance.clearChatNotifications();
   }
 
@@ -123,6 +130,10 @@ class _StudentInboxScreenState extends State<StudentInboxScreen> {
 
     if (mounted) {
       NotificationService.instance.clearChatNotifications();
+      // Second clear after 500ms in case FCM draws after WebSocket
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (mounted) NotificationService.instance.clearChatNotifications();
+      });
       _loadChatRooms();
     }
   }

@@ -42,7 +42,7 @@ class NotificationService {
 
   StreamSubscription<String>? _tokenRefreshSub;
 
-
+  static bool isUserOnInbox = false;
   // ------------------------------------------------------------
   // INIT
   // ------------------------------------------------------------
@@ -106,6 +106,19 @@ class NotificationService {
   // ------------------------------------------------------------
   Future<void> _onForegroundMessage(RemoteMessage msg) async {
     debugPrint(' [FG] ${msg.notification?.title}');
+
+    //  Suppress chat notifications while user is on Inbox
+    // (avoids tray noise when the user is already looking at the chat list)
+    if (NotificationService.isUserOnInbox &&
+        msg.data['type'] == 'new_message') {
+      debugPrint('🚫 Suppressed chat notification (user on Inbox)');
+
+      // Still refresh the badge so the count reflects the new message
+      Future.delayed(const Duration(milliseconds: 300), () {
+        refreshBadge();
+      });
+      return;
+    }
 
     final notification = msg.notification;
     if (notification == null) return;

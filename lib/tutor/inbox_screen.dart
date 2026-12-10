@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/chat_service.dart';
+import '../services/inbox_refresh_service.dart';
 import '../services/websocket_service.dart';
 import '../services/unread_count_service.dart';
 import '../models/chat_models.dart';
@@ -32,10 +33,13 @@ class _TutorInboxScreenState extends State<TutorInboxScreen> {
     _loadUserId();
 
     NotificationService.instance.clearChatNotifications();
+
+    InboxRefreshService().notifyRefresh();
   }
 
   @override
   void dispose() {
+    InboxRefreshService().notifyLeaveInbox();
     WebSocketService.instance.removeListener(_onNewMessage);
     _searchController.dispose();
     super.dispose();

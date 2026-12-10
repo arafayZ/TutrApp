@@ -389,6 +389,8 @@ class _StudentDashboardState extends State<StudentDashboard> with WidgetsBinding
             }
             if (index == 2) {
               InboxRefreshService().notifyRefresh();
+            } else {
+              InboxRefreshService().notifyLeaveInbox();
             }
             if (index == 3) {
               FavoriteRefreshService().notifyRefresh();
