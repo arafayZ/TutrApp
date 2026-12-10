@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // --- Imports for your existing screens and widgets ---
 import '../services/favorite_refresh_service.dart';
 import '../services/connection_refresh_service.dart';
+import '../services/inbox_refresh_service.dart';
 import '../services/dashboard_service.dart';
 import '../services/course_service.dart';
 import '../services/notification_api_service.dart';
@@ -385,6 +386,9 @@ class _StudentDashboardState extends State<StudentDashboard> with WidgetsBinding
             });
             if (index == 1) {
               ConnectionRefreshService().notifyRefresh();
+            }
+            if (index == 2) {
+              InboxRefreshService().notifyRefresh();
             }
             if (index == 3) {
               FavoriteRefreshService().notifyRefresh();

@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/chat_service.dart';
 import '../services/websocket_service.dart';
-import '../services/unread_count_service.dart'; // ✅ Add this
+import '../services/unread_count_service.dart';
+import '../services/inbox_refresh_service.dart';
 import '../models/chat_models.dart';
 import '../config/api_config.dart';
 import 'chat_details_screen.dart';
+import 'dart:async';
 
 class StudentInboxScreen extends StatefulWidget {
   const StudentInboxScreen({super.key});
@@ -22,15 +24,24 @@ class _StudentInboxScreenState extends State<StudentInboxScreen> {
   bool _isLoading = true;
   int _userId = 0;
   int _totalUnreadCount = 0;
+  StreamSubscription<bool>? _inboxRefreshSub;
 
   @override
   void initState() {
     super.initState();
     _loadUserId();
+
+
+    _inboxRefreshSub = InboxRefreshService().onRefreshInbox.listen((_) {
+      if (mounted && _userId > 0) {
+        _loadChatRooms();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _inboxRefreshSub?.cancel();
     WebSocketService.instance.removeListener(_onNewMessage);
     _searchController.dispose();
     super.dispose();

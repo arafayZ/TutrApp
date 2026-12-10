@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import '../utils/api_mapper.dart';
 import 'package:http_parser/http_parser.dart';
-import 'api_client.dart'; // 👈 central HTTP client (adds JWT + auto-logout on 401/403)
+import 'api_client.dart';
 import 'session_expired_exception.dart';
 
 class AuthService {
@@ -107,7 +107,7 @@ class AuthService {
   static Future<Map<String, dynamic>> login(String email, String password) async {
     if (useRealApi) {
       try {
-        // 🔓 PUBLIC endpoint — raw http, no JWT needed
+        //  PUBLIC endpoint — raw http, no JWT needed
         final response = await http.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.login)),
           headers: ApiClient.publicJsonHeaders(),
@@ -118,7 +118,7 @@ class AuthService {
           final backendData = json.decode(response.body);
           final mappedData = ApiMapper.mapLoginResponse(backendData);
 
-          // ✅ Save JWT token
+          //  Save JWT token
           await _saveToken(backendData['token']);
 
           SharedPreferences prefs = await SharedPreferences.getInstance();
@@ -171,7 +171,7 @@ class AuthService {
     if (useRealApi) {
       try {
         final requestBody = ApiMapper.mapRegisterRequest(email, password, role);
-        // 🔓 PUBLIC endpoint
+        //  PUBLIC endpoint
         final response = await http.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.register)),
           headers: ApiClient.publicJsonHeaders(),
@@ -206,7 +206,7 @@ class AuthService {
 
     if (useRealApi) {
       try {
-        // 🔒 Authenticated — use ApiClient (adds JWT)
+        //  Authenticated — use ApiClient (adds JWT)
         // But we don't want forceLogout to trigger on 401 during logout,
         // so this is a rare case where we skip the 401 check.
         final token = await getToken();
@@ -245,7 +245,7 @@ class AuthService {
   static Future<Map<String, dynamic>> getUserByEmail(String email) async {
     if (useRealApi) {
       try {
-        // 🔓 PUBLIC — used during login error flow before token exists
+        //  PUBLIC — used during login error flow before token exists
         final response = await http.get(
           Uri.parse('${ApiConfig.baseUrl}/api/auth/user?email=$email'),
           headers: ApiClient.publicJsonHeaders(),
@@ -278,7 +278,7 @@ class AuthService {
   static Future<Map<String, dynamic>> registerTemp(String email, String password, String role) async {
     if (useRealApi) {
       try {
-        // 🔓 PUBLIC
+        //  PUBLIC
         final response = await http.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.registerTemp)),
           headers: ApiClient.publicJsonHeaders(),
@@ -312,7 +312,7 @@ class AuthService {
   static Future<Map<String, dynamic>> verifyAndSave(String email, String otpCode) async {
     if (useRealApi) {
       try {
-        // 🔓 PUBLIC
+        //  PUBLIC
         final response = await http.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.verifyAndSave)),
           headers: ApiClient.publicJsonHeaders(),
@@ -571,7 +571,7 @@ class AuthService {
   }) async {
     if (useRealApi) {
       try {
-        // 🔒 AUTHENTICATED
+        //  AUTHENTICATED
         final response = await ApiClient.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.changePassword)),
           body: json.encode({
@@ -616,7 +616,7 @@ class AuthService {
     if (useRealApi) {
       try {
         final requestBody = ApiMapper.mapTutorProfileRequest(data);
-        // 🔒 AUTHENTICATED
+        //  AUTHENTICATED
         final response = await ApiClient.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.tutorProfile)),
           body: json.encode(requestBody),
@@ -647,7 +647,7 @@ class AuthService {
   static Future<Map<String, dynamic>> getTutorProfile(int profileId) async {
     if (useRealApi) {
       try {
-        // 🔒 AUTHENTICATED
+        //  AUTHENTICATED
         final response = await ApiClient.get(
           Uri.parse(ApiConfig.getFullUrl('${ApiConfig.getTutorProfile}/$profileId')),
         );
@@ -686,7 +686,7 @@ class AuthService {
   static Future<Map<String, dynamic>> editTutorProfile(Map<String, dynamic> data) async {
     if (useRealApi) {
       try {
-        // 🔒 AUTHENTICATED
+        //  AUTHENTICATED
         final response = await ApiClient.put(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.editTutorProfileJson)),
           body: json.encode(data),
@@ -740,7 +740,7 @@ class AuthService {
         );
         request.files.add(multipartFile);
 
-        // 🔒 AUTHENTICATED — ApiClient adds JWT + handles 401/403
+        //  AUTHENTICATED — ApiClient adds JWT + handles 401/403
         final response = await ApiClient.sendMultipart(request);
 
         if (response.statusCode == 200) {
