@@ -23,12 +23,15 @@ class WebSocketService {
   int get currentUserId => _currentUserId;
 
   void connect(int userId) {
+    // Already connected to this same user → no-op
     if (_isConnected && _currentUserId == userId) return;
-    if (_isConnecting) return;
+
+    // Already connecting for this same user → no-op
+    // (but allow reconnect for a DIFFERENT user)
+    if (_isConnecting && _currentUserId == userId) return;
 
     _currentUserId = userId;
     _disconnect();
-
     _isConnecting = true;
 
     try {
@@ -150,6 +153,9 @@ class WebSocketService {
 
   void disconnect() {
     _disconnect();
+    _messageListeners.clear();
+    _currentUserId = 0;
+    print('🔌 WebSocket disconnected + listeners cleared (logout)');
   }
 
   void _disconnect() {
@@ -163,7 +169,6 @@ class WebSocketService {
       _client = null;
     }
     _isConnected = false;
-    _messageListeners.clear();
     print('🔌 WebSocket disconnected');
   }
 }

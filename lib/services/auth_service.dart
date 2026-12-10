@@ -7,6 +7,8 @@ import '../utils/api_mapper.dart';
 import 'package:http_parser/http_parser.dart';
 import 'api_client.dart';
 import 'session_expired_exception.dart';
+import 'websocket_service.dart';
+import 'notification_service.dart';
 
 class AuthService {
   static bool get useRealApi => ApiConfig.useRealApi;
@@ -204,11 +206,23 @@ class AuthService {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     bool hasSeenOnboarding = prefs.getBool('hasSeenOnboarding') ?? false;
 
+    // ⚡ 1. Disconnect WebSocket FIRST — clears listeners & closes connection
+    try {
+      WebSocketService.instance.disconnect();
+    } catch (e) {
+      print('Error disconnecting WebSocket on logout: $e');
+    }
+
+    // ⚡ 2. Remove this device's FCM token from backend
+    try {
+      await NotificationService.instance.removeToken();
+    } catch (e) {
+      print('Error removing FCM token on logout: $e');
+    }
+
+    // 3. Call backend logout endpoint
     if (useRealApi) {
       try {
-        //  Authenticated — use ApiClient (adds JWT)
-        // But we don't want forceLogout to trigger on 401 during logout,
-        // so this is a rare case where we skip the 401 check.
         final token = await getToken();
         final response = await http.post(
           Uri.parse(ApiConfig.getFullUrl(ApiConfig.logout)),
@@ -229,6 +243,7 @@ class AuthService {
       await Future.delayed(const Duration(seconds: 1));
     }
 
+    // 4. Clear all local storage
     await _clearToken();
 
     await prefs.remove('userId');

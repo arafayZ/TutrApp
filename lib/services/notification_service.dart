@@ -11,13 +11,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import 'chat_service.dart';
 import 'notification_api_service.dart';
+import 'package:uuid/uuid.dart';
+import 'dart:async';
 
 // ============================================================
 // BACKGROUND HANDLER — must be top-level function
 // ============================================================
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  debugPrint('📩 [BG] Message: ${message.data}');
+  debugPrint(' [BG] Message: ${message.data}');
 }
 
 // ============================================================
@@ -33,10 +35,13 @@ class NotificationService {
   // Callback — main.dart sets this to handle navigation on tap
   void Function(Map<String, dynamic> data)? onNotificationTap;
 
-  // ✅ Broadcasts badge count changes to listening widgets
+  //  Broadcasts badge count changes to listening widgets
   final ValueNotifier<int> badgeNotifier = ValueNotifier<int>(0);
 
   bool _initialized = false;
+
+  StreamSubscription<String>? _tokenRefreshSub;
+
 
   // ------------------------------------------------------------
   // INIT
@@ -51,7 +56,7 @@ class NotificationService {
       badge: true,
       sound: true,
     );
-    debugPrint('🔔 Permission: ${settings.authorizationStatus}');
+    debugPrint(' Permission: ${settings.authorizationStatus}');
 
     // 2. Create Android notification channel
     const androidChannel = AndroidNotificationChannel(
@@ -89,7 +94,7 @@ class NotificationService {
     // 7. Tap while app was killed (cold start)
     final initial = await FirebaseMessaging.instance.getInitialMessage();
     if (initial != null) {
-      debugPrint('🚀 Launched from notification: ${initial.data}');
+      debugPrint(' Launched from notification: ${initial.data}');
       Future.delayed(const Duration(milliseconds: 800), () {
         _onMessageOpened(initial);
       });
@@ -100,7 +105,7 @@ class NotificationService {
   // FOREGROUND MESSAGE → show notification + refresh badge
   // ------------------------------------------------------------
   Future<void> _onForegroundMessage(RemoteMessage msg) async {
-    debugPrint('📩 [FG] ${msg.notification?.title}');
+    debugPrint(' [FG] ${msg.notification?.title}');
 
     final notification = msg.notification;
     if (notification == null) return;
@@ -139,13 +144,13 @@ class NotificationService {
 
     _updateBadgeFromData(msg.data);
 
-    // ✅ Instantly refresh bell badge when a push arrives
+    //  Instantly refresh bell badge when a push arrives
     Future.delayed(const Duration(milliseconds: 300), () {
       refreshBadge();
     });
   }
 
-  // ✅ Helper — downloads image URL to a temp file, returns bitmap
+  //  Helper — downloads image URL to a temp file, returns bitmap
   Future<AndroidBitmap<Object>?> _downloadImage(String url) async {
     try {
       final response = await http
@@ -160,7 +165,7 @@ class NotificationService {
 
       return FilePathAndroidBitmap(file.path);
     } catch (e) {
-      debugPrint('❌ Image download failed: $e');
+      debugPrint(' Image download failed: $e');
       return null;
     }
   }
@@ -169,7 +174,7 @@ class NotificationService {
   // TAP HANDLING
   // ------------------------------------------------------------
   void _onMessageOpened(RemoteMessage msg) {
-    debugPrint('👆 Notification tapped: ${msg.data}');
+    debugPrint(' Notification tapped: ${msg.data}');
     onNotificationTap?.call(msg.data);
   }
 
@@ -179,7 +184,7 @@ class NotificationService {
       final data = jsonDecode(res.payload!) as Map<String, dynamic>;
       onNotificationTap?.call(data);
     } catch (e) {
-      debugPrint('❌ Payload parse error: $e');
+      debugPrint(' Payload parse error: $e');
     }
   }
 
@@ -201,11 +206,11 @@ class NotificationService {
         badgeNotifier.value = count;
       }
     } catch (e) {
-      debugPrint('❌ Badge update error: $e');
+      debugPrint(' Badge update error: $e');
     }
   }
 
-  /// ✅ Fetch fresh unread count from backend → broadcast to listeners
+  ///  Fetch fresh unread count from backend → broadcast to listeners
   /// Call this after push arrives OR after marking as read.
   Future<void> refreshBadge() async {
     try {
@@ -219,8 +224,22 @@ class NotificationService {
       }
       await AppBadgePlus.updateBadge(count);
     } catch (e) {
-      debugPrint('❌ refreshBadge failed: $e');
+      debugPrint(' refreshBadge failed: $e');
     }
+  }
+
+  // ------------------------------------------------------------
+  // DEVICE ID — stable per install
+  // ------------------------------------------------------------
+  Future<String> getOrCreateDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    var id = prefs.getString('device_id');
+    if (id == null || id.isEmpty) {
+      id = const Uuid().v4();
+      await prefs.setString('device_id', id);
+      debugPrint('🆔 Generated new deviceId: $id');
+    }
+    return id;
   }
 
   // ------------------------------------------------------------
@@ -232,29 +251,51 @@ class NotificationService {
       debugPrint('📱 FCM Token: $token');
 
       if (token != null) {
-        await ChatService.registerDeviceToken(userId, token, 'android');
+        final deviceId = await getOrCreateDeviceId();
+        await ChatService.registerDeviceToken(
+            userId, token, 'android', deviceId);
       }
 
-      FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
-        debugPrint('🔄 Token refreshed: $newToken');
-        await ChatService.registerDeviceToken(userId, newToken, 'android');
-      });
+      // 👇 Cancel any previous listener before creating a new one
+      await _tokenRefreshSub?.cancel();
+      _tokenRefreshSub =
+          FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
+            debugPrint('🔄 Token refreshed: $newToken');
+            final deviceId = await getOrCreateDeviceId();
+            await ChatService.registerDeviceToken(
+                userId, newToken, 'android', deviceId);
+          });
     } catch (e) {
-      debugPrint(' Token registration failed: $e');
+      debugPrint('❌ Token registration failed: $e');
     }
   }
 
   Future<void> removeToken() async {
     try {
-      final token = await FirebaseMessaging.instance.getToken();
-      if (token != null) {
-        await ChatService.removeDeviceToken(token);
-      }
+      // Cancel the token refresh listener FIRST — prevents re-registration
+      //    of the token after logout (which was re-inserting the row and
+      //    causing the "Duplicate entry for device_id" error).
+      await _tokenRefreshSub?.cancel();
+      _tokenRefreshSub = null;
+      debugPrint('🛑 Token refresh listener cancelled');
+
+      final deviceId = await getOrCreateDeviceId();
+      await ChatService.removeDeviceToken(deviceId);
       await FirebaseMessaging.instance.deleteToken();
       await updateBadge(0);
       badgeNotifier.value = 0;
+      debugPrint('🧹 Device token removed: deviceId=$deviceId');
     } catch (e) {
-      debugPrint(' Token removal failed: $e');
+      debugPrint('❌ Token removal failed: $e');
+    }
+  }
+
+  Future<void> clearChatNotifications() async {
+    try {
+      await _local.cancelAll();
+      debugPrint('🧹 Cleared chat notifications from tray');
+    } catch (e) {
+      debugPrint('❌ clearChatNotifications failed: $e');
     }
   }
 }

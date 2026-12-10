@@ -8,6 +8,7 @@ import '../services/inbox_refresh_service.dart';
 import '../models/chat_models.dart';
 import '../config/api_config.dart';
 import 'chat_details_screen.dart';
+import '../services/notification_service.dart';
 import 'dart:async';
 
 class StudentInboxScreen extends StatefulWidget {
@@ -37,6 +38,7 @@ class _StudentInboxScreenState extends State<StudentInboxScreen> {
         _loadChatRooms();
       }
     });
+    NotificationService.instance.clearChatNotifications();
   }
 
   @override
@@ -120,6 +122,7 @@ class _StudentInboxScreenState extends State<StudentInboxScreen> {
     print('📩 ChatRoom ID: ${message.chatRoomId}');
 
     if (mounted) {
+      NotificationService.instance.clearChatNotifications();
       _loadChatRooms();
     }
   }

@@ -3,12 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/chat_service.dart';
 import '../services/websocket_service.dart';
-import '../services/unread_count_service.dart'; // ✅ Add this
+import '../services/unread_count_service.dart';
 import '../models/chat_models.dart';
 import '../config/api_config.dart';
 import '../widgets/custom_bottom_nav.dart';
 import 'add_course_screen.dart';
 import 'chat_details_screen.dart';
+import '../services/notification_service.dart';
 
 class TutorInboxScreen extends StatefulWidget {
   const TutorInboxScreen({super.key});
@@ -29,6 +30,8 @@ class _TutorInboxScreenState extends State<TutorInboxScreen> {
   void initState() {
     super.initState();
     _loadUserId();
+
+    NotificationService.instance.clearChatNotifications();
   }
 
   @override
@@ -90,6 +93,7 @@ class _TutorInboxScreenState extends State<TutorInboxScreen> {
     print('📩 ChatRoom ID: ${message.chatRoomId}');
 
     if (mounted) {
+      NotificationService.instance.clearChatNotifications();
       _loadChatRooms();
     }
   }

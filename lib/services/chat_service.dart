@@ -332,6 +332,7 @@ class ChatService {
       int userId,
       String token,
       String platform,
+      String deviceId,
       ) async {
     try {
       final response = await ApiClient.post(
@@ -340,6 +341,7 @@ class ChatService {
           'userId': userId,
           'token': token,
           'platform': platform,
+          'deviceId': deviceId,
         }),
       );
 
@@ -351,11 +353,11 @@ class ChatService {
     }
   }
 
-  static Future<void> removeDeviceToken(String token) async {
+  static Future<void> removeDeviceToken(String deviceId) async {
     try {
       final response = await ApiClient.post(
         Uri.parse('${ApiConfig.baseUrl}${ApiConfig.removeDeviceToken}'),
-        body: json.encode({'token': token}),
+        body: json.encode({'deviceId': deviceId}),
       );
 
       if (response.statusCode != 200) {
