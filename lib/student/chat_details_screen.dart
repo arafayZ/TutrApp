@@ -1,5 +1,6 @@
 // lib/student/chat_details_screen.dart
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +32,8 @@ import '../widgets/video_message_widget.dart';
 import '../widgets/location_message_widget.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../services/connectivity_service.dart';
+import '../services/offline_message_queue.dart';
 
 class StudentChatDetailsScreen extends StatefulWidget {
   final String userName;
@@ -71,6 +74,14 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
   bool _isLoading = true;
   bool _isSending = false;
   bool _showAudioRecorder = false;
+  int _currentPage = 0;
+  bool _isLoadingMore = false;
+  bool _hasMoreMessages = true;
+  int _newMessagesWhileScrolled = 0;
+  bool _isNearBottom = true;
+  Timer? _markAsReadTimer;
+  bool _isFlushingQueue = false;
+
 
   List<FilePreview> _pendingFiles = [];
   bool _isUploadingFile = false;
@@ -96,7 +107,95 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
         systemNavigationBarIconBrightness: Brightness.light,
       ),
     );
+    _scrollController.addListener(_onScroll);
     _initializeChat();
+
+    ConnectivityService.instance.onStatusChange.listen((online) {
+      if (online && mounted) {
+        _flushOfflineQueue();
+      }
+    });
+
+    // 👇 Load any pending offline messages into UI on open
+    _loadPendingOfflineMessages();
+
+    WebSocketService.instance.addDeliveryReceiptListener(_onDeliveryReceipt);
+    WebSocketService.instance.addReadReceiptListener(_onReadReceipt);
+  }
+
+  Future<void> _loadPendingOfflineMessages() async {
+    final pending = await OfflineMessageQueue.load();
+    if (pending.isEmpty || !mounted) return;
+
+    setState(() {
+      for (final q in pending) {
+        if (q.chatRoomId != _chatRoomId) continue;
+        if (_messageIds.contains(q.tempId)) continue;
+
+        _messages.add(Message.optimistic(
+          id: q.tempId,
+          chatRoomId: q.chatRoomId,
+          senderId: q.senderId,
+          senderName: 'You',
+          recipientId: q.recipientId,
+          content: q.content,
+          fileUrl: q.fileUrl,
+          fileName: q.fileName,
+          fileSize: q.fileSize,
+          fileType: q.fileType,
+          audioDuration: q.audioDuration,
+          replyToMessageId: q.replyToMessageId,
+          localStatus: MessageStatus.sending,
+        ));
+        _messageIds.add(q.tempId);
+      }
+    });
+  }
+
+  Future<void> _flushOfflineQueue() async {
+    if (_isFlushingQueue) return;
+    _isFlushingQueue = true;
+
+    try {
+      final pending = await OfflineMessageQueue.load();
+      for (final q in pending) {
+        if (!mounted) break;
+        try {
+          final real = await ChatService.sendMessage(q.toRequest());
+
+          // Replace optimistic with real
+          setState(() {
+            final idx = _messages.indexWhere((m) => m.id == q.tempId);
+            if (idx != -1) {
+              // 👇 Check if it was delivered AND read while we were offline!
+              if (real.isRead) {
+                // The recipient already read it instantly
+                _messages[idx] = _copyMessageWithRead(real);
+              } else if (real.delivered) {
+                // Delivered but not read yet
+                real.localStatus = MessageStatus.delivered;
+                _messages[idx] = real;
+              } else {
+                // Still sending/sent
+                real.localStatus = MessageStatus.sent;
+                _messages[idx] = real;
+              }
+
+              _messageIds.remove(q.tempId);
+              _messageIds.add(real.id);
+            }
+          });
+
+          await OfflineMessageQueue.remove(q.localId);
+          WebSocketService.instance.sendMessage(real);
+        } catch (e) {
+          debugPrint('❌ Failed to flush queued message ${q.localId}: $e');
+          // leave in queue for next retry
+        }
+      }
+    } finally {
+      _isFlushingQueue = false;
+    }
   }
 
   Future<void> _initializeChat() async {
@@ -252,11 +351,18 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
     }
 
     try {
-      final messages = await ChatService.getMessages(_chatRoomId, _senderId);
+      final messages = await ChatService.getMessages(
+        _chatRoomId,
+        _senderId,
+        page: 0,
+        size: 50,
+      );
 
       setState(() {
         _messages = messages.reversed.toList();
         _messageIds = _messages.map((m) => m.id).toSet();
+        _currentPage = 0;
+        _hasMoreMessages = messages.length >= 50;
         _isLoading = false;
       });
       _scrollToBottom();
@@ -265,6 +371,68 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
     } catch (e) {
       debugPrint('Error loading messages: $e');
       setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _loadMoreMessages() async {
+    if (_isLoadingMore || !_hasMoreMessages) return;
+    setState(() => _isLoadingMore = true);
+
+    try {
+      final nextPage = _currentPage + 1;
+      final older = await ChatService.getMessages(
+        _chatRoomId,
+        _senderId,
+        page: nextPage,
+        size: 50,
+      );
+
+      debugPrint('📜 Loaded page $nextPage — ${older.length} older messages');
+
+      if (older.isEmpty) {
+        setState(() {
+          _hasMoreMessages = false;
+          _isLoadingMore = false;
+        });
+        return;
+      }
+
+      final reversedOlder = older.reversed.toList();
+
+      setState(() {
+        _messages = [...reversedOlder, ..._messages];
+        _messageIds.addAll(reversedOlder.map((m) => m.id));
+        _currentPage = nextPage;
+        _hasMoreMessages = older.length >= 50;
+        _isLoadingMore = false;
+
+      });
+    } catch (e) {
+      debugPrint('❌ Error loading more messages: $e');
+      setState(() => _isLoadingMore = false);
+    }
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+
+    final pos = _scrollController.position;
+    final nearBottom = pos.pixels >= pos.maxScrollExtent - 100;
+
+    // Update "near bottom" state — clears the pill when user reaches bottom
+    if (nearBottom != _isNearBottom) {
+      setState(() {
+        _isNearBottom = nearBottom;
+        if (nearBottom) {
+          _newMessagesWhileScrolled = 0;
+        }
+      });
+    }
+
+    // Load older messages when near top
+    if (_isLoadingMore || !_hasMoreMessages) return;
+    if (pos.pixels <= 200) {
+      _loadMoreMessages();
     }
   }
 
@@ -319,8 +487,6 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
           return;
         }
 
-        // ✅ If no matching optimistic found → the sender's own optimistic
-        //    hasn't been added yet (race). Just add the real message.
       }
 
       // 3. Brand new → add
@@ -329,7 +495,91 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
       _messages.add(message);
     });
 
-    _scrollToBottom();
+    // Auto-scroll if at bottom; increment pill ONLY for incoming messages
+    if (_scrollController.hasClients) {
+      final atBottom = _scrollController.position.pixels >=
+          _scrollController.position.maxScrollExtent - 100;
+      if (atBottom) {
+        _scrollToBottom();
+      } else if (!message.isOwn) {
+        setState(() {
+          _newMessagesWhileScrolled++;
+        });
+      }
+    }
+
+    // 👇 Mark as read IMMEDIATELY when an incoming message arrives
+    if (!message.isOwn) {
+      _markAsReadDebounced();
+    }
+  }
+
+  // 👇 Debounce mark-as-read (prevents network spam from bursts)
+  void _markAsReadDebounced() {
+    _markAsReadTimer?.cancel();
+    _markAsReadTimer = Timer(const Duration(milliseconds: 300), () {
+      _markRoomAsRead();
+    });
+  }
+
+  // 👇 NEW — Handle delivery receipt from backend
+  void _onDeliveryReceipt(Map<String, dynamic> data) {
+    final messageId = data['messageId'] as int?;
+    if (messageId == null) return;
+
+    setState(() {
+      final idx = _messages.indexWhere((m) => m.id == messageId);
+      if (idx != -1 && _messages[idx].senderId == _senderId) {
+        if (_messages[idx].localStatus == MessageStatus.sent) {
+          _messages[idx].localStatus = MessageStatus.delivered;
+        }
+      }
+    });
+  }
+
+  // 👇 NEW — Handle read receipt from backend
+  void _onReadReceipt(Map<String, dynamic> data) {
+    final roomId = data['roomId'];
+    if (roomId == null || roomId != _chatRoomId) return;
+    debugPrint('👁️ Read receipt for room $roomId');
+
+    setState(() {
+      for (int i = 0; i < _messages.length; i++) {
+        if (_messages[i].senderId == _senderId && !_messages[i].isRead) {
+          _messages[i] = _copyMessageWithRead(_messages[i]);
+        }
+      }
+    });
+  }
+
+  // 👇 Helper — since Message.isRead is final
+  Message _copyMessageWithRead(Message m) {
+    return Message(
+      id: m.id,
+      chatRoomId: m.chatRoomId,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      senderImage: m.senderImage,
+      recipientId: m.recipientId,
+      content: m.content,
+      messageType: m.messageType,
+      sentAt: m.sentAt,
+      isRead: true,
+      isOwn: m.isOwn,
+      audioUrl: m.audioUrl,
+      audioDuration: m.audioDuration,
+      fileUrl: m.fileUrl,
+      fileName: m.fileName,
+      fileSize: m.fileSize,
+      fileType: m.fileType,
+      replyToMessageId: m.replyToMessageId,
+      replyToContent: m.replyToContent,
+      replyToSenderName: m.replyToSenderName,
+      replyToMessageType: m.replyToMessageType,
+      latitude: m.latitude,
+      longitude: m.longitude,
+      localStatus: MessageStatus.sent,
+    );
   }
 
   // ============================================
@@ -344,6 +594,50 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
 
     setState(() => _isSending = true);
 
+    // 👇 If offline → queue + show clock icon
+    if (!ConnectivityService.instance.isOnline) {
+      final tempId = -DateTime.now().millisecondsSinceEpoch;
+      final localId = DateTime.now().microsecondsSinceEpoch.toString();
+
+      // Add optimistic message with sending status (clock icon)
+      final optimistic = Message.optimistic(
+        id: tempId,
+        chatRoomId: _chatRoomId,
+        senderId: _senderId,
+        senderName: 'You',
+        recipientId: _recipientId,
+        content: text,
+        replyToMessageId: _replyingTo?.id,
+        localStatus: MessageStatus.sending,
+      );
+
+      setState(() {
+        _messageIds.add(tempId);
+        _messages.add(optimistic);
+        _messageController.clear();
+        _isSending = false;
+        _replyingTo = null;
+      });
+
+      // Save to queue
+      await OfflineMessageQueue.add(QueuedMessage(
+        localId: localId,
+        tempId: tempId,
+        chatRoomId: _chatRoomId,
+        senderId: _senderId,
+        recipientId: _recipientId,
+        content: text,
+        replyToMessageId: _replyingTo?.id,
+      ));
+
+      _scrollToBottom();
+      return;
+    }
+
+    // Online path — normal send
+    Message? message;
+
+    // 👇 Step 1: Send via HTTP API (isolated)
     try {
       final request = SendMessageRequest(
         chatRoomId: _chatRoomId,
@@ -352,32 +646,45 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
         content: text,
         replyToMessageId: _replyingTo?.id,
       );
-      final message = await ChatService.sendMessage(request);
-
-      setState(() {
-        if (!_messageIds.contains(message.id)) {
-          _messageIds.add(message.id);
-          _messages.add(message);
-        }
-        _messageController.clear();
-        _isSending = false;
-        _replyingTo = null;
-      });
-
-      WebSocketService.instance.sendMessage(message);
-
-      final unreadCount = await ChatService.getUnreadCount(_senderId);
-      UnreadCountService().updateUnreadCount(unreadCount);
-
-      _scrollToBottom();
+      message = await ChatService.sendMessage(request);
     } catch (e) {
-      debugPrint('Error sending message: $e');
+      debugPrint('❌ Error sending message API: $e');
       setState(() => _isSending = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('Failed to send message'),
             backgroundColor: Colors.red),
       );
+      return;
+    }
+
+    // 👇 Step 2: Update UI (message is successfully in DB)
+    setState(() {
+      if (message != null && !_messageIds.contains(message.id)) {
+        _messageIds.add(message.id);
+        _messages.add(message);
+      }
+      _messageController.clear();
+      _isSending = false;
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+
+    // 👇 Step 3: Best-effort WS echo (CANNOT fail the message)
+    if (message != null) {
+      try {
+        WebSocketService.instance.sendMessage(message);
+      } catch (wsError) {
+        debugPrint('⚠️ WS echo failed (message already saved): $wsError');
+      }
+    }
+
+    // 👇 Step 4: Best-effort unread count
+    try {
+      final unreadCount = await ChatService.getUnreadCount(_senderId);
+      UnreadCountService().updateUnreadCount(unreadCount);
+    } catch (e) {
+      debugPrint('⚠️ Unread count refresh failed: $e');
     }
   }
 
@@ -385,15 +692,48 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
   // AUDIO MESSAGE
   // ============================================
   Future<void> _sendAudioMessage(File audioFile, int duration) async {
+    // 👇 Offline check
+    if (!ConnectivityService.instance.isOnline) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cannot send audio offline. Please connect to the internet.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _isSending = true;
+      _showAudioRecorder = false;
+    });
+
+    String? audioUrl;
+    Message? message;
+
+    // Step 1: Upload (isolated)
     try {
-      setState(() {
-        _isSending = true;
-        _showAudioRecorder = false;
-      });
+      audioUrl = await ChatService.uploadAudio(audioFile, _senderId);
+      debugPrint('🎵 Audio uploaded: $audioUrl');
+    } catch (e) {
+      debugPrint('❌ Audio upload failed: $e');
+      setState(() => _isSending = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Failed to upload audio'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
 
-      final audioUrl = await ChatService.uploadAudio(audioFile, _senderId);
-
-      if (_chatRoomId > 0 && _recipientId > 0) {
+    // Step 2: Save message (isolated)
+    if (_chatRoomId > 0 && _recipientId > 0 && audioUrl != null) {
+      try {
         final request = SendMessageRequest(
           chatRoomId: _chatRoomId,
           senderId: _senderId,
@@ -403,33 +743,49 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
           audioDuration: duration,
           replyToMessageId: _replyingTo?.id,
         );
-        final message = await ChatService.sendMessage(request);
-
-        setState(() {
-          if (!_messageIds.contains(message.id)) {
-            _messageIds.add(message.id);
-            _messages.add(message);
-          }
-          _isSending = false;
-          _replyingTo = null;
-        });
-
-        WebSocketService.instance.sendMessage(message);
-
-        final unreadCount = await ChatService.getUnreadCount(_senderId);
-        UnreadCountService().updateUnreadCount(unreadCount);
-
-        _scrollToBottom();
+        message = await ChatService.sendMessage(request);
+        debugPrint('🎵 Audio message saved: id=${message.id}');
+      } catch (e) {
+        debugPrint('❌ Audio message save failed: $e');
+        setState(() => _isSending = false);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to send audio'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
       }
+    }
+
+    // Step 3: UI update (message is in DB — success)
+    setState(() {
+      if (message != null && !_messageIds.contains(message.id)) {
+        _messageIds.add(message.id);
+        _messages.add(message);
+      }
+      _isSending = false;
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+
+    // Step 4: Best-effort WS echo
+    if (message != null) {
+      try {
+        WebSocketService.instance.sendMessage(message);
+      } catch (e) {
+        debugPrint('⚠️ WS echo failed (audio already saved): $e');
+      }
+    }
+
+    // Step 5: Best-effort unread count
+    try {
+      final unreadCount = await ChatService.getUnreadCount(_senderId);
+      UnreadCountService().updateUnreadCount(unreadCount);
     } catch (e) {
-      debugPrint('Error sending audio: $e');
-      setState(() => _isSending = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Failed to send audio'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      debugPrint('⚠️ Unread count refresh failed: $e');
     }
   }
 
@@ -710,6 +1066,19 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
   Future<void> _sendLocation() async {
     if (_chatRoomId == 0 || _recipientId == 0) return;
 
+    // 👇 Offline check
+    if (!ConnectivityService.instance.isOnline) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cannot share location offline. Connect to internet.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
     try {
       var status = await Permission.locationWhenInUse.status;
       if (!status.isGranted) {
@@ -819,6 +1188,19 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
 
   Future<void> _sendFileOptimistically(
       FilePreview preview, Message? replyTo) async {
+    // 👇 Offline check
+    if (!ConnectivityService.instance.isOnline) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cannot send ${preview.fileName} offline. Connect to internet.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
     final tempId = -DateTime.now().millisecondsSinceEpoch;
 
     final optimistic = Message.optimistic(
@@ -842,14 +1224,33 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
     });
     _scrollToBottom();
 
+    // Step 1: Upload (isolated)
+    Map<String, dynamic>? uploadData;
     try {
-      final uploadData = await ChatService.uploadFile(
-        preview.file,
-        _senderId,
-      );
+      uploadData = await ChatService.uploadFile(preview.file, _senderId);
+      debugPrint('📎 File uploaded: ${uploadData['fileUrl']}');
+    } catch (e) {
+      debugPrint('❌ File upload failed: $e');
+      setState(() {
+        final idx = _messages.indexWhere((m) => m.id == tempId);
+        if (idx != -1) _messages[idx].localStatus = MessageStatus.failed;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to upload ${preview.fileName}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
 
-      if (_chatRoomId <= 0 || _recipientId <= 0) return;
+    if (_chatRoomId <= 0 || _recipientId <= 0) return;
 
+    // Step 2: Save message (isolated)
+    Message? real;
+    try {
       final request = SendMessageRequest(
         chatRoomId: _chatRoomId,
         senderId: _senderId,
@@ -861,31 +1262,13 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
         fileType: uploadData['fileType'],
         replyToMessageId: replyTo?.id,
       );
-
-      final real = await ChatService.sendMessage(request);
-
-      setState(() {
-        final idx = _messages.indexWhere((m) => m.id == tempId);
-        if (idx != -1) {
-          _messages[idx] = real..localStatus = MessageStatus.sent;
-          _messageIds.remove(tempId);
-          _messageIds.add(real.id);
-        } else {
-          debugPrint('⏭️ Optimistic already replaced by WS');
-        }
-      });
-
-      WebSocketService.instance.sendMessage(real);
-
-      final unread = await ChatService.getUnreadCount(_senderId);
-      UnreadCountService().updateUnreadCount(unread);
+      real = await ChatService.sendMessage(request);
+      debugPrint('📎 File message saved: id=${real.id}');
     } catch (e) {
-      debugPrint('❌ Send file failed: $e');
+      debugPrint('❌ File message save failed: $e');
       setState(() {
         final idx = _messages.indexWhere((m) => m.id == tempId);
-        if (idx != -1) {
-          _messages[idx].localStatus = MessageStatus.failed;
-        }
+        if (idx != -1) _messages[idx].localStatus = MessageStatus.failed;
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -895,6 +1278,32 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
           ),
         );
       }
+      return;
+    }
+
+    // Step 3: UI update (message in DB — success)
+    setState(() {
+      final idx = _messages.indexWhere((m) => m.id == tempId);
+      if (idx != -1) {
+        _messages[idx] = real!..localStatus = MessageStatus.sent;
+        _messageIds.remove(tempId);
+        _messageIds.add(real.id);
+      }
+    });
+
+    // Step 4: Best-effort WS echo
+    try {
+      WebSocketService.instance.sendMessage(real);
+    } catch (e) {
+      debugPrint('⚠️ WS echo failed (file already saved): $e');
+    }
+
+    // Step 5: Best-effort unread count
+    try {
+      final unread = await ChatService.getUnreadCount(_senderId);
+      UnreadCountService().updateUnreadCount(unread);
+    } catch (e) {
+      debugPrint('⚠️ Unread count refresh failed: $e');
     }
   }
 
@@ -1188,6 +1597,25 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
 
   @override
   void dispose() {
+    // 👇 Cancel debounce timer
+    _markAsReadTimer?.cancel();
+
+    // 👇 Final safety mark-as-read before leaving
+    if (_chatRoomId > 0 && _senderId > 0) {
+      ChatService.markAllAsRead(_chatRoomId, _senderId).catchError((e) {
+        debugPrint('Failed to mark read on dispose: $e');
+      });
+      NotificationApiService.markRoomNotificationsRead(_chatRoomId, _senderId)
+          .catchError((e) {
+        debugPrint('Failed to mark notifications read on dispose: $e');
+      });
+      NotificationService.instance.refreshBadge();
+    }
+
+    WebSocketService.instance.removeDeliveryReceiptListener(_onDeliveryReceipt);
+    WebSocketService.instance.removeReadReceiptListener(_onReadReceipt);
+
+    _scrollController.removeListener(_onScroll);
     WebSocketService.instance.removeListener(_onNewMessage);
     _messageController.dispose();
     _scrollController.dispose();
@@ -1222,49 +1650,141 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
             ),
             _buildHeader(userImageUrl),
             Expanded(
-              child: _isLoading
-                  ? const Center(
-                  child: CircularProgressIndicator(color: Colors.black))
-                  : _messages.isEmpty
-                  ? const Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.chat_bubble_outline,
-                        size: 60, color: Colors.grey),
-                    SizedBox(height: 16),
-                    Text("No messages yet",
-                        style: TextStyle(
-                            color: Colors.grey, fontSize: 16)),
-                    Text("Say hello to your tutor!",
-                        style: TextStyle(
-                            color: Colors.grey, fontSize: 12)),
-                  ],
-                ),
-              )
-                  : ListView.builder(
-                controller: _scrollController,
-                padding: const EdgeInsets.all(20),
-                itemCount: _messages.length,
-                itemBuilder: (context, index) {
-                  final message = _messages[index];
-                  final bool isMe = message.senderId == _senderId;
-                  final bool isSelected =
-                  _selectedMessageIds.contains(message.id);
-                  final bool isHighlighted =
-                      message.id == _highlightedMessageId;
-
-                  return GestureDetector(
-                    onLongPress: () => _onMessageLongPress(message),
-                    onTap: () => _onMessageTap(message),
-                    child: _buildMessageBubble(
-                      message,
-                      isMe,
-                      isSelected,
-                      isHighlighted,
+              child: Stack(
+                children: [
+                  // ── The message list ──
+                  _isLoading
+                      ? const Center(
+                      child: CircularProgressIndicator(color: Colors.black))
+                      : _messages.isEmpty
+                      ? const Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.chat_bubble_outline,
+                            size: 60, color: Colors.grey),
+                        SizedBox(height: 16),
+                        Text("No messages yet",
+                            style: TextStyle(
+                                color: Colors.grey, fontSize: 16)),
+                        Text("Say hello to your tutor!",
+                            style: TextStyle(
+                                color: Colors.grey, fontSize: 12)),
+                      ],
                     ),
-                  );
-                },
+                  )
+                      : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.all(20),
+                    itemCount: _messages.length + 1,
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        if (_isLoadingMore) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(
+                                vertical: 12),
+                            child: Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                        if (!_hasMoreMessages &&
+                            _messages.isNotEmpty) {
+                          return const Padding(
+                            padding:
+                            EdgeInsets.symmetric(vertical: 8),
+                            child: Center(
+                              child: Text(
+                                'Beginning of conversation',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                        return const SizedBox.shrink();
+                      }
+
+                      final message = _messages[index - 1];
+                      final bool isMe =
+                          message.senderId == _senderId;
+                      final bool isSelected =
+                      _selectedMessageIds.contains(message.id);
+                      final bool isHighlighted =
+                          message.id == _highlightedMessageId;
+
+                      return GestureDetector(
+                        onLongPress: () =>
+                            _onMessageLongPress(message),
+                        onTap: () => _onMessageTap(message),
+                        child: _buildMessageBubble(
+                          message,
+                          isMe,
+                          isSelected,
+                          isHighlighted,
+                        ),
+                      );
+                    },
+                  ),
+
+                  // ── NEW: "New message" pill ──
+                  if (_newMessagesWhileScrolled > 0)
+                    Positioned(
+                      bottom: 12,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() => _newMessagesWhileScrolled = 0);
+                            _scrollToBottom();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.black,
+                              borderRadius: BorderRadius.circular(24),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.25),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.arrow_downward,
+                                    color: Colors.white, size: 16),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _newMessagesWhileScrolled == 1
+                                      ? 'New message'
+                                      : '${_newMessagesWhileScrolled} new messages',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
             _buildMessageInput(),
@@ -1677,6 +2197,9 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
   Widget _buildStatusIcon(Message message) {
     switch (message.localStatus) {
       case MessageStatus.sending:
+      // 🕐 Clock — queued/offline
+        return const Icon(Icons.access_time, size: 14, color: Colors.grey);
+
       case MessageStatus.uploading:
         return const SizedBox(
           width: 12,
@@ -1686,16 +2209,27 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
             color: Colors.blue,
           ),
         );
+
       case MessageStatus.failed:
         return const Icon(Icons.error, size: 14, color: Colors.red);
+
       case MessageStatus.sent:
+      // 👇 NEW: Check delivered/read states here when loaded from DB
+        if (message.isRead) {
+          return const Icon(Icons.done_all, size: 14, color: Colors.blue); // Read (Blue)
+        } else if (message.delivered) {
+          return const Icon(Icons.done_all, size: 14, color: Colors.grey); // Delivered (Double Grey)
+        } else {
+          return const Icon(Icons.done, size: 14, color: Colors.grey); // Sent (Single Grey)
+        }
+
+      case MessageStatus.delivered:
+      // If it's delivered, check if it's also been read
         return Icon(
-          message.isRead ? Icons.done_all : Icons.done,
+          Icons.done_all,
           size: 14,
           color: message.isRead ? Colors.blue : Colors.grey,
         );
-      case MessageStatus.delivered:
-        return const Icon(Icons.done_all, size: 14, color: Colors.grey);
     }
   }
 

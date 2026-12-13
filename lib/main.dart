@@ -1,5 +1,6 @@
 // Import Flutter material design package
 import 'package:flutter/material.dart';
+import 'package:my_first_app/services/connectivity_service.dart';
 import 'package:my_first_app/services/notification_api_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -80,6 +81,8 @@ Future<void> main() async {
 
   // Initialize notifications
   await NotificationService.instance.init();
+
+  await ConnectivityService.instance.init();
 
   // ✅ Register tap handler — routes ALL notification types via NotificationNavigator
   NotificationService.instance.onNotificationTap = (data) async {

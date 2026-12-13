@@ -46,6 +46,7 @@ dependencies:
   flutter_linkify: ^6.0.0
 
   uuid: ^4.4.0
+  connectivity_plus: ^6.0.5
 
 dev_dependencies:
   flutter_test:

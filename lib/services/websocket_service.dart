@@ -1,8 +1,9 @@
 // lib/services/websocket_service.dart
 import 'dart:convert';
-import 'package:stomp_dart_client/stomp_dart_client.dart';  // ✅ CORRECT IMPORT
+import 'package:stomp_dart_client/stomp_dart_client.dart';
 import '../config/api_config.dart';
 import '../models/chat_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class WebSocketService {
   static WebSocketService? _instance;
@@ -17,17 +18,16 @@ class WebSocketService {
   bool _isConnected = false;
   int _currentUserId = 0;
   final List<Function(Message)> _messageListeners = [];
+  final List<Function(Map<String, dynamic>)> _deliveryReceiptListeners = [];
+  final List<Function(Map<String, dynamic>)> _readReceiptListeners = [];
   bool _isConnecting = false;
 
   bool get isConnected => _isConnected;
   int get currentUserId => _currentUserId;
 
-  void connect(int userId) {
-    // Already connected to this same user → no-op
-    if (_isConnected && _currentUserId == userId) return;
 
-    // Already connecting for this same user → no-op
-    // (but allow reconnect for a DIFFERENT user)
+  Future<void> connect(int userId) async {
+    if (_isConnected && _currentUserId == userId) return;
     if (_isConnecting && _currentUserId == userId) return;
 
     _currentUserId = userId;
@@ -35,12 +35,29 @@ class WebSocketService {
     _isConnecting = true;
 
     try {
+      // 👇 Fetch JWT from shared prefs (key must match your AuthService)
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('auth_token');
+
+      if (token == null || token.isEmpty) {
+        print('❌ No JWT in prefs — cannot connect STOMP with auth');
+        _isConnecting = false;
+        return;
+      }
+
       final url = ApiConfig.wsUrl;
       print('🔌 WebSocket connecting to: $url for user: $userId');
+      print('🔑 STOMP token: ${token.substring(0, token.length > 20 ? 20 : token.length)}...');
+
+      final headers = {
+        'Authorization': 'Bearer $token',
+      };
 
       _client = StompClient(
         config: StompConfig(
           url: url,
+          stompConnectHeaders: headers,          // 👈 STOMP CONNECT headers
+          webSocketConnectHeaders: headers,      // 👈 also for raw WS handshake
           connectionTimeout: const Duration(seconds: 10),
           onConnect: (frame) {
             _isConnected = true;
@@ -52,6 +69,14 @@ class WebSocketService {
             print('🔌 WebSocket disconnected');
             _isConnected = false;
             _isConnecting = false;
+
+            // 👇 Auto-reconnect after 5 seconds
+            Future.delayed(const Duration(seconds: 5), () {
+              if (!_isConnected && !_isConnecting) {
+                print('🔄 Auto-reconnecting after disconnect...');
+                connect(_currentUserId);
+              }
+            });
           },
           onWebSocketError: (error) {
             print('🔌 WebSocket error: $error');
@@ -63,10 +88,6 @@ class WebSocketService {
                 connect(_currentUserId);
               }
             });
-          },
-          onDebugMessage: (message) {
-            // Uncomment for debugging
-            // print('🔍 STOMP Debug: $message');
           },
           heartbeatOutgoing: const Duration(seconds: 5),
           heartbeatIncoming: const Duration(seconds: 5),
@@ -98,6 +119,7 @@ class WebSocketService {
   void _subscribeToUserQueue(int userId) {
     if (_client == null || !_isConnected) return;
 
+    // Messages
     _client!.subscribe(
       destination: '/user/$userId/queue/messages',
       callback: (frame) {
@@ -112,7 +134,60 @@ class WebSocketService {
         }
       },
     );
-    print('📡 Subscribed to: /user/$userId/queue/messages');
+
+    // Delivery receipts
+    _client!.subscribe(
+      destination: '/user/$userId/queue/delivery-receipts',
+      callback: (frame) {
+        try {
+          if (frame.body == null) return;
+          final data = json.decode(frame.body!) as Map<String, dynamic>;
+          _notifyDeliveryReceiptListeners(data);
+        } catch (e) {
+          print('Error parsing delivery receipt: $e');
+        }
+      },
+    );
+
+    // Read receipts
+    _client!.subscribe(
+      destination: '/user/$userId/queue/read-receipts',
+      callback: (frame) {
+        try {
+          if (frame.body == null) return;
+          final data = json.decode(frame.body!) as Map<String, dynamic>;
+          _notifyReadReceiptListeners(data);
+        } catch (e) {
+          print('Error parsing read receipt: $e');
+        }
+      },
+    );
+
+    print('📡 Subscribed to messages + delivery-receipts + read-receipts');
+  }
+
+  void addDeliveryReceiptListener(Function(Map<String, dynamic>) listener) {
+    if (!_deliveryReceiptListeners.contains(listener)) _deliveryReceiptListeners.add(listener);
+  }
+  void removeDeliveryReceiptListener(Function(Map<String, dynamic>) listener) {
+    _deliveryReceiptListeners.remove(listener);
+  }
+  void _notifyDeliveryReceiptListeners(Map<String, dynamic> data) {
+    for (var l in _deliveryReceiptListeners) {
+      try { l(data); } catch (e) { print('Delivery receipt listener error: $e'); }
+    }
+  }
+
+  void addReadReceiptListener(Function(Map<String, dynamic>) listener) {
+    if (!_readReceiptListeners.contains(listener)) _readReceiptListeners.add(listener);
+  }
+  void removeReadReceiptListener(Function(Map<String, dynamic>) listener) {
+    _readReceiptListeners.remove(listener);
+  }
+  void _notifyReadReceiptListeners(Map<String, dynamic> data) {
+    for (var l in _readReceiptListeners) {
+      try { l(data); } catch (e) { print('Read receipt listener error: $e'); }
+    }
   }
 
   void sendMessage(Message message) {
@@ -121,18 +196,23 @@ class WebSocketService {
       return;
     }
 
-    final payload = json.encode({
-      'chatRoomId': message.chatRoomId,
-      'senderId': message.senderId,
-      'recipientId': message.recipientId,
-      'content': message.content,
-    });
+    try {
+      final payload = json.encode({
+        'chatRoomId': message.chatRoomId,
+        'senderId': message.senderId,
+        'recipientId': message.recipientId,
+        'content': message.content,
+      });
 
-    _client!.send(
-      destination: '/app/chat/send',
-      body: payload,
-    );
-    print('📤 WebSocket message sent');
+      _client!.send(
+        destination: '/app/chat/send',
+        body: payload,
+      );
+      print('📤 WebSocket message sent');
+    } catch (e) {
+      // 👇 Catch StompBadStateException so it doesn't crash the UI
+      print('⚠️ Failed to send WS echo: $e');
+    }
   }
 
   void addListener(Function(Message) listener) {
@@ -154,6 +234,8 @@ class WebSocketService {
   void disconnect() {
     _disconnect();
     _messageListeners.clear();
+    _deliveryReceiptListeners.clear();
+    _readReceiptListeners.clear();
     _currentUserId = 0;
     print('🔌 WebSocket disconnected + listeners cleared (logout)');
   }

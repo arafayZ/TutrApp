@@ -92,6 +92,7 @@ class Message {
   final String messageType;
   final DateTime sentAt;
   final bool isRead;
+  final bool delivered;
   bool isOwn;
   final String? audioUrl;
   final int? audioDuration;
@@ -122,6 +123,7 @@ class Message {
     this.messageType = 'TEXT',
     required this.sentAt,
     this.isRead = false,
+    this.delivered = false,
     this.isOwn = false,
     this.audioUrl,
     this.audioDuration,
@@ -151,8 +153,9 @@ class Message {
       sentAt: json['sentAt'] != null
           ? DateTime.parse(json['sentAt'])
           : DateTime.now(),
-      isRead: json['read'] ?? false,
-      isOwn: json['own'] ?? false,
+      isRead: json['isRead'] ?? json['read'] ?? false,
+      delivered: json['delivered'] ?? false,
+      isOwn: json['isOwn'] ?? json['own'] ?? false,
       audioUrl: json['audioUrl'],
       audioDuration: json['audioDuration'],
       fileUrl: json['fileUrl'],
