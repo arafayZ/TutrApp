@@ -30,7 +30,7 @@ class NotificationItem {
   });
 
   factory NotificationItem.fromJson(Map<String, dynamic> json) {
-    // ✅ Try referenceId first, then chatRoomId, then connectionId
+    //  Try referenceId first, then chatRoomId, then connectionId
     final resolvedRef = _parseInt(json['referenceId'])
         ?? _parseInt(json['chatRoomId'])
         ?? _parseInt(json['connectionId']);

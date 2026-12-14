@@ -84,12 +84,12 @@ Future<void> main() async {
 
   await ConnectivityService.instance.init();
 
-  // ✅ Register tap handler — routes ALL notification types via NotificationNavigator
+  //  Register tap handler — routes ALL notification types via NotificationNavigator
   NotificationService.instance.onNotificationTap = (data) async {
     try {
       final item = NotificationItem.fromJson(data);
 
-      // ✅ 1. Mark as read on the backend (if we have a notification ID)
+      //  1. Mark as read on the backend (if we have a notification ID)
       final notificationId = int.tryParse(data['notificationId']?.toString() ?? '')
           ?? int.tryParse(data['id']?.toString() ?? '');
 
@@ -102,14 +102,14 @@ Future<void> main() async {
             await NotificationService.instance.refreshBadge();
           }
         } catch (e) {
-          debugPrint('⚠️ Mark as read failed: $e');
+          debugPrint('️ Mark as read failed: $e');
         }
       }
 
-      // ✅ 2. Navigate
+      //  2. Navigate
       NotificationNavigator.open(item);
     } catch (e) {
-      debugPrint('❌ Notification tap error: $e');
+      debugPrint(' Notification tap error: $e');
     }
   };
 

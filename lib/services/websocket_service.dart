@@ -35,19 +35,19 @@ class WebSocketService {
     _isConnecting = true;
 
     try {
-      // 👇 Fetch JWT from shared prefs (key must match your AuthService)
+      //  Fetch JWT from shared prefs (key must match your AuthService)
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('auth_token');
 
       if (token == null || token.isEmpty) {
-        print('❌ No JWT in prefs — cannot connect STOMP with auth');
+        print(' No JWT in prefs — cannot connect STOMP with auth');
         _isConnecting = false;
         return;
       }
 
       final url = ApiConfig.wsUrl;
-      print('🔌 WebSocket connecting to: $url for user: $userId');
-      print('🔑 STOMP token: ${token.substring(0, token.length > 20 ? 20 : token.length)}...');
+      print(' WebSocket connecting to: $url for user: $userId');
+      print(' STOMP token: ${token.substring(0, token.length > 20 ? 20 : token.length)}...');
 
       final headers = {
         'Authorization': 'Bearer $token',
@@ -56,35 +56,35 @@ class WebSocketService {
       _client = StompClient(
         config: StompConfig(
           url: url,
-          stompConnectHeaders: headers,          // 👈 STOMP CONNECT headers
-          webSocketConnectHeaders: headers,      // 👈 also for raw WS handshake
+          stompConnectHeaders: headers,
+          webSocketConnectHeaders: headers,
           connectionTimeout: const Duration(seconds: 10),
           onConnect: (frame) {
             _isConnected = true;
             _isConnecting = false;
-            print('✅ WebSocket connected successfully for user: $userId');
+            print(' WebSocket connected successfully for user: $userId');
             _subscribeToUserQueue(userId);
           },
           onDisconnect: (frame) {
-            print('🔌 WebSocket disconnected');
+            print(' WebSocket disconnected');
             _isConnected = false;
             _isConnecting = false;
 
-            // 👇 Auto-reconnect after 5 seconds
+            //  Auto-reconnect after 5 seconds
             Future.delayed(const Duration(seconds: 5), () {
               if (!_isConnected && !_isConnecting) {
-                print('🔄 Auto-reconnecting after disconnect...');
+                print(' Auto-reconnecting after disconnect...');
                 connect(_currentUserId);
               }
             });
           },
           onWebSocketError: (error) {
-            print('🔌 WebSocket error: $error');
+            print(' WebSocket error: $error');
             _isConnected = false;
             _isConnecting = false;
             Future.delayed(const Duration(seconds: 5), () {
               if (!_isConnected && !_isConnecting) {
-                print('🔌 Attempting to reconnect...');
+                print(' Attempting to reconnect...');
                 connect(_currentUserId);
               }
             });
@@ -99,12 +99,12 @@ class WebSocketService {
       Future.delayed(const Duration(seconds: 10), () {
         if (!_isConnected) {
           _isConnecting = false;
-          print('❌ WebSocket connection timeout');
+          print(' WebSocket connection timeout');
         }
       });
 
     } catch (e) {
-      print('❌ WebSocket connection failed: $e');
+      print(' WebSocket connection failed: $e');
       _isConnected = false;
       _isConnecting = false;
       Future.delayed(const Duration(seconds: 5), () {
@@ -192,7 +192,7 @@ class WebSocketService {
 
   void sendMessage(Message message) {
     if (_client == null || !_isConnected) {
-      print('⚠️ WebSocket not connected, message will be sent via API only');
+      print(' WebSocket not connected, message will be sent via API only');
       return;
     }
 
@@ -208,10 +208,9 @@ class WebSocketService {
         destination: '/app/chat/send',
         body: payload,
       );
-      print('📤 WebSocket message sent');
+      print(' WebSocket message sent');
     } catch (e) {
-      // 👇 Catch StompBadStateException so it doesn't crash the UI
-      print('⚠️ Failed to send WS echo: $e');
+      print(' Failed to send WS echo: $e');
     }
   }
 

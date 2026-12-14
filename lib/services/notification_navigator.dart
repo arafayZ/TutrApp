@@ -31,6 +31,9 @@ class NotificationNavigator {
       case 'connection_expired':
         _openCourseDetails(item, role);
         break;
+      case 'course_updated':
+        _openCourseDetails(item, role);
+        break;
 
       case 'connection_accepted':
         _openConnections(role);

@@ -116,7 +116,6 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
       }
     });
 
-    // 👇 Load any pending offline messages into UI on open
     _loadPendingOfflineMessages();
 
     WebSocketService.instance.addDeliveryReceiptListener(_onDeliveryReceipt);
@@ -167,7 +166,6 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
           setState(() {
             final idx = _messages.indexWhere((m) => m.id == q.tempId);
             if (idx != -1) {
-              // 👇 Check if it was delivered AND read while we were offline!
               if (real.isRead) {
                 // The recipient already read it instantly
                 _messages[idx] = _copyMessageWithRead(real);
@@ -189,7 +187,7 @@ class _StudentChatDetailsScreenState extends State<StudentChatDetailsScreen> {
           await OfflineMessageQueue.remove(q.localId);
           WebSocketService.instance.sendMessage(real);
         } catch (e) {
-          debugPrint('❌ Failed to flush queued message ${q.localId}: $e');
+          debugPrint(' Failed to flush queued message ${q.localId}: $e');
           // leave in queue for next retry
         }
       }

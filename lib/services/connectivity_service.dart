@@ -25,7 +25,7 @@ class ConnectivityService {
       if (online != _isOnline) {
         _isOnline = online;
         _controller.add(online);
-        print('🌐 Connectivity changed: ${online ? "ONLINE" : "OFFLINE"}');
+        print(' Connectivity changed: ${online ? "ONLINE" : "OFFLINE"}');
       }
     });
   }
